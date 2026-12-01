@@ -138,4 +138,62 @@ Environment context for our Jenkins + Bob pipeline setup:
     <command>git diff origin/main...HEAD > git-diff.txt  # three-dot, relative path</command>
     <command>askBob("Read git-diff.txt and ...", 'mode-slug')  # Bob reads same relative path</command>
   </quick_reference>
+  <!-- ══════════════════════════════════════════════════════════════════
+       LOCAL WINDOWS ENVIRONMENT NOTE (jcardoso, 2026-12-01)
+       Applies to this branch / this machine only.
+       ══════════════════════════════════════════════════════════════════ -->
+  <local_environment_override name="windows_local_jenkins">
+    <title>This Jenkins runs locally on Windows — no Kubernetes, no containers</title>
+    <description>
+      The workshop default assumes a Kubernetes-based Jenkins pod with separate
+      build-tools / oc-tools / bob containers. THIS environment is different:
+
+      - agent any (built-in Windows node, no pod, no container() blocks)
+      - Bob CLI, git, and Maven are installed directly on the machine
+      - sh steps run via Git for Windows bash
+      - Bob API key is supplied via withCredentials(credentialsId: 'bob-api-key',
+        variable: 'BOB_API_KEY') — same credential ID as the workshop default
+      - The workspace owner and the Jenkins process user are the same Windows
+        account, so git's "dubious ownership" check never triggers
+    </description>
+
+    <do_not_use priority="critical" name="safe_directory_workaround">
+      <title>NEVER add git config --global --add safe.directory here</title>
+      <reason>
+        The safe.directory fix is only needed in Linux containers where the UID
+        that runs Jenkins differs from the UID that owns the workspace files.
+        On this Windows machine both are the same user, so the check does not
+        trigger. Using --global --add appends a duplicate entry to the user's
+        personal ~/.gitconfig on EVERY build run, polluting it indefinitely.
+      </reason>
+      <bad><![CDATA[
+// DO NOT use this on the local Windows node:
+sh '''
+    git config --global --add safe.directory "$WORKSPACE"
+    git diff origin/main...HEAD > git-diff.txt
+'''
+      ]]></bad>
+      <good><![CDATA[
+// Correct for local Windows — git works without the workaround:
+sh '''
+    git diff origin/main...HEAD > git-diff.txt || : > git-diff.txt
+'''
+      ]]></good>
+    </do_not_use>
+
+    <do_not_use priority="critical" name="container_blocks">
+      <title>NEVER use container() blocks in this environment</title>
+      <reason>
+        container() is a Kubernetes pipeline step (from the kubernetes plugin).
+        There is no pod here; calling container('bob') or container('build-tools')
+        will fail immediately. All tools are on the PATH of the Windows node.
+      </reason>
+    </do_not_use>
+
+    <note>
+      All other quirks in this file (relative paths for Bob, three-dot diff
+      syntax, checkout scm already fetching origin/main) still apply unchanged.
+    </note>
+  </local_environment_override>
+
 </pipeline_environment_quirks>
