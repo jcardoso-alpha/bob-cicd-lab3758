@@ -15,68 +15,14 @@
 // update the `bob` container image URL below.
 // ═══════════════════════════════════════════════════════════════════
 pipeline {
-    agent {
-        kubernetes {
-            yaml """
-apiVersion: v1
-kind: Pod
-spec:
-  serviceAccountName: jenkins
-  containers:
-  - name: build-tools
-    image: maven:3.9-eclipse-temurin-17
-    command: ['sleep', 'infinity']
-    workingDir: /workspace
-    volumeMounts:
-    - name: workspace-volume
-      mountPath: /workspace
-    env:
-    - name: HOME
-      value: /workspace
-  - name: oc-tools
-    image: quay.io/openshift/origin-cli:latest
-    command: ['sleep', 'infinity']
-    workingDir: /workspace
-    volumeMounts:
-    - name: workspace-volume
-      mountPath: /workspace
-    env:
-    - name: HOME
-      value: /workspace
-  - name: lint-tools
-    image: image-registry.openshift-image-registry.svc:5000/jenkins/lint-tools:latest
-    command: ['sleep', 'infinity']
-    workingDir: /workspace
-    volumeMounts:
-    - name: workspace-volume
-      mountPath: /workspace
-    env:
-    - name: HOME
-      value: /workspace
-  - name: bob
-    image: image-registry.openshift-image-registry.svc:5000/jenkins/bob-cli:latest
-    command: ['sleep', 'infinity']
-    workingDir: /workspace
-    volumeMounts:
-    - name: workspace-volume
-      mountPath: /workspace
-    env:
-    - name: BOBSHELL_API_KEY
-      valueFrom:
-        secretKeyRef:
-          name: bob-cli-credentials
-          key: BOBSHELL_API_KEY
-    - name: BOB_ACCEPT_LICENSE
-      value: "true"
-    - name: HOME
-      value: /workspace
-  volumes:
-  - name: workspace-volume
-    emptyDir: {}
-"""
-            defaultContainer 'build-tools'
-        }
-    }
+    // ── Adaptación para Jenkins local (jcardoso, 2026-12-01) ─────────
+    //    El lab original usa `agent { kubernetes { yaml ... } }`: un pod en
+    //    OpenShift con contenedores build-tools / oc-tools / lint-tools / bob.
+    //    Este Jenkins corre en Windows sin Kubernetes, así que el pipeline
+    //    se ejecuta en el propio equipo (built-in node). Maven, Java y Bob CLI
+    //    están instalados localmente y `sh` lo da Git for Windows.
+    //    El bloque original está en la rama `main` y en solution/Jenkinsfile.*
+    agent any
 
     stages {
         stage('Checkout') {
