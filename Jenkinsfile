@@ -203,9 +203,213 @@ Plain text, short."""
 
 
         // ── Lab 4: Linting ───────────────────────────────────────
-        //    Add a lint stage + Bob lint analysis + parse and post
-        //    Jenkins report as a PR comment.
-        //    See labs/lab4/LINTING.md.
+        stage('Run Linters') {
+            options {
+                timeout(time: 10, unit: 'MINUTES')
+            }
+            steps {
+                script {
+                    // ── Clean up leftovers from previous builds ──────────
+                    sh '''
+                        rm -rf lint-results
+                        rm -f order-service/target/checkstyle-result.xml
+                        rm -f bob-lint-report.md bob-lint-pr-comment.md
+                        mkdir -p lint-results
+                    '''
+
+                    // ── Run each linter, capturing exit codes individually ─
+                    def csStatus = sh(
+                        script: 'mvn -f order-service/pom.xml checkstyle:check',
+                        returnStatus: true
+                    )
+                    if (fileExists('order-service/target/checkstyle-result.xml')) {
+                        sh 'cp order-service/target/checkstyle-result.xml lint-results/checkstyle.xml'
+                    }
+
+                    def hadoStatus = sh(
+                        script: 'hadolint --no-color order-service/Dockerfile > lint-results/hadolint.txt 2>&1',
+                        returnStatus: true
+                    )
+
+                    def checkovStatus = sh(
+                        script: 'checkov -d order-service/deploy-flawed --compact --quiet > lint-results/checkov.txt 2>&1',
+                        returnStatus: true
+                    )
+
+                    def kubeStatus = sh(
+                        script: 'kube-linter lint order-service/deploy-flawed > lint-results/kubelinter.txt 2>&1',
+                        returnStatus: true
+                    )
+
+                    // ── Determine per-tool status and finding counts ──────
+                    // Checkstyle: non-zero OR missing XML means tool failure.
+                    // CLEAN = exit 0 AND count 0. FINDINGS = count > 0. FAILED = everything else.
+                    def csXmlExists  = fileExists('lint-results/checkstyle.xml')
+                    def csRunOk      = (csStatus == 0 || csStatus == 1) && csXmlExists
+                    def csFindings   = 0
+                    def csCountStr   = 'n/a'
+                    if (csRunOk) {
+                        csFindings = sh(
+                            script: "grep -c '<error ' lint-results/checkstyle.xml || true",
+                            returnStdout: true
+                        ).trim().toInteger()
+                        csCountStr = "${csFindings}"
+                    }
+                    def csStatusLabel = !csRunOk                        ? 'FAILED'   :
+                                        csFindings > 0                  ? 'FINDINGS' :
+                                        csStatus == 0                   ? 'CLEAN'    : 'FAILED'
+
+                    // hadolint: 0 = clean, 1 = findings, other = tool failure.
+                    // CLEAN = exit 0 AND count 0. FINDINGS = count > 0. FAILED = everything else.
+                    def hadoRunOk     = (hadoStatus == 0 || hadoStatus == 1)
+                    def hadoFindings  = 0
+                    def hadoCountStr  = 'n/a'
+                    if (hadoRunOk) {
+                        hadoFindings = sh(
+                            script: "grep -cE ' (DL|SC)[0-9]+ ' lint-results/hadolint.txt || true",
+                            returnStdout: true
+                        ).trim().toInteger()
+                        hadoCountStr = "${hadoFindings}"
+                    }
+                    def hadoStatusLabel = !hadoRunOk                      ? 'FAILED'   :
+                                          hadoFindings > 0                ? 'FINDINGS' :
+                                          hadoStatus == 0                 ? 'CLEAN'    : 'FAILED'
+
+                    // checkov: 0 = clean, 1 = findings, other = tool failure.
+                    // CLEAN = exit 0 AND count 0. FINDINGS = count > 0. FAILED = everything else.
+                    def checkovRunOk    = (checkovStatus == 0 || checkovStatus == 1)
+                    def checkovFindings = 0
+                    def checkovCountStr = 'n/a'
+                    if (checkovRunOk) {
+                        checkovFindings = sh(
+                            script: "grep -c 'FAILED for resource' lint-results/checkov.txt || true",
+                            returnStdout: true
+                        ).trim().toInteger()
+                        checkovCountStr = "${checkovFindings}"
+                    }
+                    def checkovStatusLabel = !checkovRunOk                  ? 'FAILED'   :
+                                             checkovFindings > 0            ? 'FINDINGS' :
+                                             checkovStatus == 0             ? 'CLEAN'    : 'FAILED'
+
+                    // kube-linter: 0 = clean, 1 = findings, other = tool failure.
+                    // CLEAN = exit 0 AND count 0. FINDINGS = count > 0. FAILED = everything else.
+                    def kubeRunOk     = (kubeStatus == 0 || kubeStatus == 1)
+                    def kubeFindings  = 0
+                    def kubeCountStr  = 'n/a'
+                    if (kubeRunOk) {
+                        kubeFindings = sh(
+                            script: "grep -c '(check: ' lint-results/kubelinter.txt || true",
+                            returnStdout: true
+                        ).trim().toInteger()
+                        kubeCountStr = "${kubeFindings}"
+                    }
+                    def kubeStatusLabel = !kubeRunOk                    ? 'FAILED'   :
+                                          kubeFindings > 0              ? 'FINDINGS' :
+                                          kubeStatus == 0               ? 'CLEAN'    : 'FAILED'
+
+                    // ── Write summary file ────────────────────────────────
+                    def summaryText = """\
+checkstyle  exit=${csStatus}      status=${csStatusLabel}    count=${csCountStr}
+hadolint    exit=${hadoStatus}    status=${hadoStatusLabel}  count=${hadoCountStr}
+checkov     exit=${checkovStatus} status=${checkovStatusLabel} count=${checkovCountStr}
+kubelinter  exit=${kubeStatus}    status=${kubeStatusLabel}  count=${kubeCountStr}
+"""
+                    writeFile file: 'lint-results/summary.txt', text: summaryText
+
+                    // ── Echo summary ──────────────────────────────────────
+                    echo '════════════════════════════════════════════════════════'
+                    echo '  Lint Summary'
+                    echo '════════════════════════════════════════════════════════'
+                    echo summaryText
+                    echo '════════════════════════════════════════════════════════'
+
+                    // ── Mark build UNSTABLE if any tool has findings or failed
+                    def problemTools = []
+                    if (csStatusLabel     != 'CLEAN') problemTools << "checkstyle(${csStatusLabel})"
+                    if (hadoStatusLabel   != 'CLEAN') problemTools << "hadolint(${hadoStatusLabel})"
+                    if (checkovStatusLabel!= 'CLEAN') problemTools << "checkov(${checkovStatusLabel})"
+                    if (kubeStatusLabel   != 'CLEAN') problemTools << "kubelinter(${kubeStatusLabel})"
+
+                    if (problemTools) {
+                        unstable("Lint issues in: ${problemTools.join(', ')}")
+                    }
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'lint-results/*', allowEmptyArchive: true
+                }
+            }
+        }
+
+        stage('Bob Lint Analysis') {
+            options {
+                timeout(time: 10, unit: 'MINUTES')
+            }
+            when {
+                expression {
+                    // Run only when at least one tool output file is present
+                    // (summary.txt is always written by Run Linters; skip it here)
+                    def outputs = ['lint-results/checkstyle.xml',
+                                   'lint-results/hadolint.txt',
+                                   'lint-results/checkov.txt',
+                                   'lint-results/kubelinter.txt']
+                    return outputs.any { fileExists(it) }
+                }
+            }
+            steps {
+                script {
+                    catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                        // ── First Bob call: full six-section lint report ──────
+                        def reportPrompt = """\
+Read the following files and produce a full lint analysis report:
+  - lint-results/summary.txt   (tool names, exit codes, statuses, finding counts)
+  - lint-results/checkstyle.xml
+  - lint-results/hadolint.txt
+  - lint-results/checkov.txt
+  - lint-results/kubelinter.txt
+  - order-service/src/          (source context)
+  - order-service/Dockerfile
+  - order-service/deploy-flawed/
+
+Rules:
+- Counts must come from summary.txt; do not recount from raw files.
+- Group findings by severity: Critical, High, Medium, Low. Assign it by real impact \
+(security > reliability > maintainability > style), not by the label each tool prints.
+- Merge duplicate findings that appear in more than one tool.
+- Output as markdown using exactly the six sections defined in your mode, \
+including Not Detected by Linters."""
+
+                        def report = askBob(reportPrompt, 'pipeline-lint-analyzer')
+                        writeFile file: 'bob-lint-report.md', text: report
+
+                        // ── Second Bob call: compact PR comment ───────────────
+                        def commentPrompt = """\
+Read bob-lint-report.md and write a pull-request comment that is at most \
+15 lines long. Do NOT reproduce the full six-section report — write a brief \
+summary suitable for a PR comment: overall status, the most important \
+findings per tool (one line each), and any blocking issues. Plain markdown, \
+no headers beyond a single title line."""
+
+                        def prComment = askBob(commentPrompt, 'pipeline-lint-analyzer')
+                        writeFile file: 'bob-lint-pr-comment.md', text: prComment
+
+                        // ── Echo only the PR comment to the console ───────────
+                        echo '════════════════════════════════════════════════════════'
+                        echo '  Bob — Lint PR Comment'
+                        echo '════════════════════════════════════════════════════════'
+                        echo prComment
+                        echo '════════════════════════════════════════════════════════'
+                    }
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'bob-lint-report.md, bob-lint-pr-comment.md',
+                                     allowEmptyArchive: true
+                }
+            }
+        }
 
     }
 
