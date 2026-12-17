@@ -135,8 +135,72 @@ cause of each test failure and suggest fixes."""
 
 
         // ── Lab 3: Security Scanning ─────────────────────────────
-        //    Add a scanner stage + Bob CVE/vuln analysis.
-        //    See labs/lab3/SECURITY_ANALYSIS.md.
+        stage('Security Scan') {
+            options {
+                timeout(time: 10, unit: 'MINUTES')
+            }
+            steps {
+                script {
+                    catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                        // Clean up leftovers from any previous build
+                        sh '''
+                            rm -f order-service/grype-report.json
+                            rm -f order-service/grype-report.txt
+                            rm -f bob-cve-analysis.md
+                        '''
+
+                        // Run Grype — both JSON (for counting) and table (for humans)
+                        sh 'cd order-service && grype dir:. -o json=grype-report.json -o table=grype-report.txt'
+
+                        // Echo the human-readable table
+                        echo '════════════════════════════════════════════════════════'
+                        echo '  Grype Vulnerability Report'
+                        echo '════════════════════════════════════════════════════════'
+                        echo readFile('order-service/grype-report.txt')
+                        echo '════════════════════════════════════════════════════════'
+
+                        // Count by severity using the @NonCPS helper
+                        def jsonText = readFile('order-service/grype-report.json')
+                        def counts   = countVulnerabilities(jsonText)
+                        def critical = counts.critical
+                        def high     = counts.high
+                        def medium   = counts.medium
+                        def total    = critical + high + medium
+
+                        echo "  Critical: ${critical}  High: ${high}  Medium: ${medium}  (total C+H+M: ${total})"
+
+                        if (total > 0) {
+                            def prompt = """\
+Read order-service/grype-report.txt and order-service/pom.xml. \
+Give the risk level, the top vulnerabilities, the exact fix for each, \
+and end with a single line containing exactly one word: BLOCK, WARN or PROCEED. \
+Plain text, short."""
+
+                            def analysis = askBob(prompt, 'ask')
+
+                            echo '════════════════════════════════════════════════════════'
+                            echo '  Bob — CVE Analysis'
+                            echo '════════════════════════════════════════════════════════'
+                            echo analysis
+                            echo '════════════════════════════════════════════════════════'
+
+                            writeFile file: 'bob-cve-analysis.md', text: analysis
+                        }
+
+                        if (critical > 0) {
+                            unstable("Grype found ${critical} Critical vulnerability(ies).")
+                        }
+                    }
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'order-service/grype-report.json, order-service/grype-report.txt, bob-cve-analysis.md',
+                                     allowEmptyArchive: true
+                }
+            }
+        }
+
 
         // ── Lab 4: Linting ───────────────────────────────────────
         //    Add a lint stage + Bob lint analysis + parse and post
@@ -193,4 +257,21 @@ def bobAnswer(String output) {
         }
     }
     return null
+}
+
+// Counts Critical, High and Medium matches in a Grype JSON report.
+// @NonCPS: JsonSlurper returns non-serializable objects — keep this out of CPS.
+@NonCPS
+def countVulnerabilities(String jsonText) {
+    def report   = new groovy.json.JsonSlurper().parseText(jsonText)
+    def critical = 0
+    def high     = 0
+    def medium   = 0
+    for (match in report.matches) {
+        def sev = match?.vulnerability?.severity?.toLowerCase() ?: ''
+        if (sev == 'critical') critical++
+        else if (sev == 'high') high++
+        else if (sev == 'medium') medium++
+    }
+    return [critical: critical, high: high, medium: medium]
 }
