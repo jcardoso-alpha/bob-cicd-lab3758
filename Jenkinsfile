@@ -110,14 +110,33 @@ def askBob(String prompt, String mode = null) {
     writeFile file: promptFile, text: prompt
 
     def modeFlag = mode ? "--mode ${mode}" : ""
-    def analysis = ''
+    def output = ''
     withCredentials([string(credentialsId: 'bob-api-key', variable: 'BOB_API_KEY')]) {
-        analysis = sh(
-            script: "cat ${promptFile} | bob run ${modeFlag} --trust --accept-license",
+        output = sh(
+            script: "cat ${promptFile} | bob run ${modeFlag} --format json --trust --accept-license",
             returnStdout: true
-        ).trim()
+        )
     }
-
     sh "rm -f ${promptFile}"
-    return analysis
+
+    def answer = bobAnswer(output)
+    if (!answer) {
+        error "Bob no devolvió una respuesta final. Salida: ${output}"
+    }
+    return answer
+}
+
+// Extrae solo la respuesta final (last_message) del JSON de `bob run --format json`.
+// @NonCPS: JsonSlurper devuelve objetos que Jenkins no puede serializar.
+@NonCPS
+def bobAnswer(String output) {
+    for (line in output.split('\n')) {
+        if (line.trim().startsWith('{')) {
+            def event = new groovy.json.JsonSlurper().parseText(line.trim())
+            if (event.type == 'result') {
+                return event.last_message
+            }
+        }
+    }
+    return null
 }
