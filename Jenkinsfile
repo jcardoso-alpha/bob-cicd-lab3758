@@ -307,6 +307,15 @@ Plain text, short."""
                                           kubeFindings > 0              ? 'FINDINGS' :
                                           kubeStatus == 0               ? 'CLEAN'    : 'FAILED'
 
+                    // ── Checkstyle per-rule breakdown (only when XML exists) ─
+                    def csByRule = ''
+                    if (csRunOk) {
+                        csByRule = sh(
+                            script: '''grep -o 'source="[^"]*"' lint-results/checkstyle.xml | sed 's/source="//; s/"//; s/.*[.]//' | sort | uniq -c | sort -rn''',
+                            returnStdout: true
+                        ).trim()
+                    }
+
                     // ── Write summary file ────────────────────────────────
                     def summaryText = """\
 checkstyle  exit=${csStatus}      status=${csStatusLabel}    count=${csCountStr}
@@ -314,6 +323,9 @@ hadolint    exit=${hadoStatus}    status=${hadoStatusLabel}  count=${hadoCountSt
 checkov     exit=${checkovStatus} status=${checkovStatusLabel} count=${checkovCountStr}
 kubelinter  exit=${kubeStatus}    status=${kubeStatusLabel}  count=${kubeCountStr}
 """
+                    if (csByRule) {
+                        summaryText += "checkstyle by rule:\n${csByRule}\n"
+                    }
                     writeFile file: 'lint-results/summary.txt', text: summaryText
 
                     // ── Echo summary ──────────────────────────────────────
@@ -374,13 +386,16 @@ Read the following files and produce a full lint analysis report:
 
 Rules:
 - Counts must come from summary.txt; do not recount from raw files.
+- Per-rule Checkstyle counts must be copied from "checkstyle by rule" in summary.txt.
 - Group findings by severity: Critical, High, Medium, Low. Assign it by real impact \
 (security > reliability > maintainability > style), not by the label each tool prints.
 - Merge duplicate findings that appear in more than one tool.
+- Before naming a tool as the source of a finding, check that the finding appears in \
+that tool's output file. Otherwise label it as Bob's observation.
 - Output as markdown using exactly the six sections defined in your mode, \
 including Not Detected by Linters."""
 
-                        def report = askBob(reportPrompt, 'pipeline-lint-analyzer')
+                        def report = maskSecrets(askBob(reportPrompt, 'pipeline-lint-analyzer'))
                         writeFile file: 'bob-lint-report.md', text: report
 
                         // ── Second Bob call: compact PR comment ───────────────
@@ -391,7 +406,7 @@ summary suitable for a PR comment: overall status, the most important \
 findings per tool (one line each), and any blocking issues. Plain markdown, \
 no headers beyond a single title line."""
 
-                        def prComment = askBob(commentPrompt, 'pipeline-lint-analyzer')
+                        def prComment = maskSecrets(askBob(commentPrompt, 'pipeline-lint-analyzer'))
                         writeFile file: 'bob-lint-pr-comment.md', text: prComment
 
                         // ── Echo only the PR comment to the console ───────────
@@ -478,4 +493,12 @@ def countVulnerabilities(String jsonText) {
         else if (sev == 'medium') medium++
     }
     return [critical: critical, high: high, medium: medium]
+}
+
+// ── Helper: redact secret-looking values from Bob output ──────────────────────
+// Matches env-var-style assignments/definitions whose name contains PASS,
+// PASSWORD, SECRET, TOKEN or API_KEY and blanks the value.  Applied to Bob
+// output before it is written to disk or echoed to the console.
+def maskSecrets(String text) {
+    return text.replaceAll(/([A-Z_]*(?:PASS|PASSWORD|SECRET|TOKEN|API_KEY)[ \t]*[=:][ \t]*)[^\s`"'*|,)]+/, '$1****')
 }
