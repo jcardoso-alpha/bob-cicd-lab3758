@@ -54,6 +54,7 @@ pipeline {
                         // Compute diff against origin/main and write to a relative path
                         // so Bob can read it from its working directory.
                         sh '''
+                            rm -f bob-pr-review.md .bob-prompt-*.txt
                             git diff origin/main...HEAD > git-diff.txt || : > git-diff.txt
                         '''
 
@@ -77,8 +78,61 @@ pipeline {
         }
 
         // ── Lab 2: Unit Testing ──────────────────────────────────
-        //    Add a mvn test stage + Bob test-failure analysis.
-        //    See labs/lab2/UNIT_TESTING.md.
+        stage('Unit Tests') {
+            options {
+                timeout(time: 10, unit: 'MINUTES')
+            }
+            steps {
+                script {
+                    // Clean up leftovers from any previous build
+                    sh '''
+                        rm -rf order-service/target/surefire-reports
+                        rm -f bob-test-analysis.md
+                    '''
+
+                    // Run tests; capture exit code so the pipeline continues
+                    def mvnStatus = sh(
+                        script: 'cd order-service && mvn test',
+                        returnStatus: true
+                    )
+
+                    // Publish JUnit results (allowEmptyResults in case tests never ran)
+                    def summary = junit(
+                        testResults: 'order-service/target/surefire-reports/*.xml',
+                        allowEmptyResults: true
+                    )
+
+                    if (summary.failCount > 0) {
+                        // Tests ran and some failed — ask Bob to analyze them
+                        catchError(buildResult: 'UNSTABLE', stageResult: 'UNSTABLE') {
+                            def prompt = """\
+Analyze the surefire reports under order-service/target/surefire-reports/ \
+and the relevant source files under order-service/src/ to identify the root \
+cause of each test failure and suggest fixes."""
+
+                            def analysis = askBob(prompt, 'pipeline-test-failure-analyzer')
+
+                            echo '════════════════════════════════════════════════════════'
+                            echo '  Bob — Test Failure Analysis'
+                            echo '════════════════════════════════════════════════════════'
+                            echo analysis
+                            echo '════════════════════════════════════════════════════════'
+
+                            writeFile file: 'bob-test-analysis.md', text: analysis
+                        }
+                    } else if (mvnStatus != 0) {
+                        // mvn failed but JUnit found no failed tests (e.g. compilation error)
+                        error "mvn test exited with status ${mvnStatus} but no surefire failures were recorded. Check the build log for compilation or configuration errors."
+                    }
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'bob-test-analysis.md', allowEmptyArchive: true
+                }
+            }
+        }
+
 
         // ── Lab 3: Security Scanning ─────────────────────────────
         //    Add a scanner stage + Bob CVE/vuln analysis.
